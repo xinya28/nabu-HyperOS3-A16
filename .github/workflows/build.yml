@@ -21,12 +21,18 @@ on:
       source_branch:
         description: "kernel source branch"
         required: true
-        default: nabu-w-oss-bks
+        default: kernel-src
         type: choice
         options:
-          - nabu-w-oss-bks    # BakaSU + SUSFS (recommended)
-          - nabu-w-oss-bk     # BakaSU only
-          - nabu-w-oss        # no root
+          - kernel-src        # vendored snapshot in this repository (recommended)
+          - nabu-w-oss-bks    # upstream fork: BakaSU + SUSFS
+          - nabu-w-oss-bk     # upstream fork: BakaSU only
+          - nabu-w-oss        # upstream fork: no root
+      source_repo:
+        description: "kernel source repo URL (empty = this repository's kernel-src branch)"
+        required: false
+        default: ""
+        type: string
       localversion:
         description: "UTS release suffix, e.g. -perf (empty = branch default)"
         required: false
@@ -67,12 +73,16 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SOURCE_REPO: https://github.com/PerezChilli/android_kernel_xiaomi_nabu.git
+  # The kernel source is vendored on branch `kernel-src` of this repository (a
+  # single-commit snapshot of the upstream fork at nabu-w-oss-bks), so builds no
+  # longer depend on the upstream repo staying online. Pass the `source_repo`
+  # input, plus the matching `source_branch`, to build from a remote again.
+  SOURCE_REPO: ${{ inputs.source_repo != '' && inputs.source_repo || format('{0}/{1}', github.server_url, github.repository) }}
   LLVM_VERSION: "20.1.8"
 
 jobs:
   build:
-    name: build (${{ inputs.source_branch || 'nabu-w-oss-bks' }})
+    name: build (${{ inputs.source_branch || 'kernel-src' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 180
 
@@ -111,7 +121,7 @@ jobs:
       - name: Fetch kernel source
         run: |
           set -euo pipefail
-          branch='${{ inputs.source_branch || 'nabu-w-oss-bks' }}'
+          branch='${{ inputs.source_branch || 'kernel-src' }}'
           git clone --depth 1 -b "$branch" "$SOURCE_REPO" kernel
           git -C kernel log -1 --oneline
           echo "KERNEL_BRANCH=$branch" >> "$GITHUB_ENV"

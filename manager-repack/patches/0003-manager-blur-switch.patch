@@ -1,0 +1,16 @@
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/themeSettings/themeSettings/ThemeSettings.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/themeSettings/themeSettings/ThemeSettings.kt
+index 26ca806c..b0fe46c2 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/themeSettings/themeSettings/ThemeSettings.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/themeSettings/themeSettings/ThemeSettings.kt
+@@ -972,7 +972,10 @@ private fun SegmentedColumnScope.backgroundAdjustmentControls(
+         )
+     }
+ 
+-    item(visible = themeConfig.isEnableBlur, topPadding = 1.dp) {
++    // Always visible: this switch turns the per-item background blur off, but it used to be
++    // hidden whenever the regular blur switch was off - which left the expensive path enabled
++    // with no way to disable it from the UI.
++    item(topPadding = 1.dp) {
+         SettingsSwitchWidget(
+             icon = Icons.TwoTone.Draw,
+             title = stringResource(id = R.string.settings_exp_draw_background_to_blur),

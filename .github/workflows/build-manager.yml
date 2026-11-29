@@ -91,6 +91,26 @@ jobs:
           git -C upstream log -1 --format='upstream HEAD: %H %s'
           echo "commit count: $(git -C upstream rev-list --count HEAD)"
 
+      # Local source fixes, kept as a patch so they stay reviewable and rebasable
+      # against $UPSTREAM_REF (the patch is cut from cac1e793):
+      #   * trust the repack signing certificate (and the kernel's registered
+      #     dynamic-manager signature) in the "official manager" check, instead of
+      #     comparing against the upstream release fingerprint;
+      #   * stop treating `ksud susfs config enable|disable` exit codes as truth:
+      #     ksud writes the config first and only then fails on the ksu_susfs hard
+      #     link, so the UI reported "failed" for successful writes and kept stale
+      #     cached state until the screen was reopened;
+      #   * drop per-command su processes and repeated /data/adb/modules probes on
+      #     the home screen, and stabilise a few Compose callbacks.
+      - name: Apply manager source patches
+        run: |
+          set -euo pipefail
+          PATCH="$GITHUB_WORKSPACE/manager-repack/patches/0001-manager-trust-repack-signature-susfs-refresh.patch"
+          git -C upstream apply --check "$PATCH"
+          git -C upstream apply --verbose "$PATCH"
+          echo "--- patched files ---"
+          git -C upstream diff --stat
+
       - name: Report versions that will be baked in
         run: |
           set -euo pipefail
@@ -181,6 +201,13 @@ jobs:
           grep -n 'AppInitProvider' app/src/main/AndroidManifest.xml
           echo "--- leftover Application classes (must be none) ---"
           grep -RIn 'class .*: Application()' app/src/main || echo "none"
+
+      # The upstream project's AGENTS.md requires spotlessCheck to pass. Reported
+      # here, but not enforced: a formatting-only complaint must not block the APK.
+      - name: Spotless check (report only)
+        continue-on-error: true
+        working-directory: upstream/manager
+        run: ./gradlew spotlessCheck
 
       - name: Build release APK
         working-directory: upstream/manager

@@ -1,0 +1,362 @@
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt b/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
+index efdfd9e6..30468b8a 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
+@@ -36,6 +36,18 @@ class KsuCliRepository(context: Context) {
+     private companion object {
+         const val TAG = "KsuCli"
+         val MODULE_ID_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9._-]+$")
++
++        /**
++         * Manager signing certificates accepted as "official", as reported by
++         * `ksud debug get-sign` (certificate DER length + sha256 of that DER):
++         *   * upstream BakaSU release key;
++         *   * manager-repack/ksu-manager.jks - the stable key the nabu repack
++         *     (com.quietforest.systemservice, label "Baka") is signed with.
++         */
++        val TRUSTED_MANAGER_SIGNATURES = setOf(
++            0x377 to "d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64",
++            0x37d to "ca3e17aed890c399991ce1bfcccba7925743728c70ebbaf7cc8d03f5ee9074e2",
++        )
+     }
+ 
+     private val nativeLibraryDir = context.applicationInfo.nativeLibraryDir
+@@ -171,8 +183,32 @@ class KsuCliRepository(context: Context) {
+         val out = shell.newJob()
+             .add("${getKsuDaemonPath()} debug get-sign ${shellQuote(packageResourcePath)}")
+             .to(ArrayList<String>(), null).exec().out
+-        out.firstOrNull()?.trim()
+-            .orEmpty() == "size: 0x377, hash: d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64"
++        val signature = parseManagerSignature(out.firstOrNull().orEmpty())
++        if (signature == null) {
++            Log.w(TAG, "Unable to read manager signature: ${out.joinToString(" ")}")
++            return@withContext false
++        }
++        if (signature in TRUSTED_MANAGER_SIGNATURES) return@withContext true
++
++        // Repacked builds carry their own signing key. Accept them when the kernel has been
++        // told to trust exactly this signature (`ksud kernel dynamic-manager set-apk`), since
++        // that registration - not the official key - is what actually grants root.
++        val dynamicSignature = runCatching { Natives.getDynamicManager() }.getOrNull()
++            ?.takeIf { it.isValid() }
++            ?.let { it.size to it.hash.lowercase() }
++        if (signature == dynamicSignature) return@withContext true
++
++        Log.w(TAG, "Manager signature is not trusted: ${signature.first} ${signature.second}")
++        false
++    }
++
++    /** Parses the `size: 0x.., hash: ..` line printed by `ksud debug get-sign`. */
++    private fun parseManagerSignature(line: String): Pair<Int, String>? {
++        val size = Regex("size: 0x([0-9a-fA-F]+)").find(line)
++            ?.groupValues?.get(1)?.toIntOrNull(radix = 16) ?: return null
++        val hash = Regex("hash: ([0-9a-fA-F]{64})").find(line)
++            ?.groupValues?.get(1)?.lowercase() ?: return null
++        return size to hash
+     }
+ 
+     suspend fun getFeatureStatus(feature: String): String = withContext(Dispatchers.IO) {
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/data/susfs/SuSFSConfigHelper.kt b/manager/app/src/main/java/org/bakasu/bakasu/data/susfs/SuSFSConfigHelper.kt
+index abddd7e7..552e84df 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/data/susfs/SuSFSConfigHelper.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/data/susfs/SuSFSConfigHelper.kt
+@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+ import org.bakasu.bakasu.data.shell.KsuCliRepository
++import org.json.JSONObject
+ 
+ class SuSFSConfigHelper(
+     private val ksuCliRepository: KsuCliRepository,
+@@ -19,6 +20,21 @@ class SuSFSConfigHelper(
+     companion object {
+         private const val TAG = "SuSFSConfigHelper"
+         const val CURRENT_VERSION: Int = 2
++
++        /** Persisted config written by `ksud susfs config ...`; read back to verify state. */
++        private const val SUSFS_CONFIG_PATH = "/data/adb/ksu/.susfs.json"
++
++        /**
++         * ksud persists the config *before* reconciling the ksu_susfs hard link. Kernels that
++         * refuse to create/remove that inode therefore make the command exit non-zero although
++         * the write succeeded:
++         *   enable  -> hard_link():    File exists (os error 17)
++         *   disable -> remove_file():  Operation not permitted (os error 1)
++         */
++        private val SUSFS_LINK_TAIL_ERRORS = listOf(
++            "File exists (os error 17)",
++            "Operation not permitted (os error 1)",
++        )
+     }
+ 
+     private val gson = Gson()
+@@ -73,9 +89,21 @@ class SuSFSConfigHelper(
+         }
+     }
+ 
+-    suspend fun restoreDefaultConfig(): Boolean = executeConfigMutation("restore")
++    suspend fun restoreDefaultConfig(): Boolean = executeConfigMutation(
++        command = "restore",
++        reconcilesSusfsLink = true,
++    )
+ 
+-    suspend fun setConfigEnabled(enabled: Boolean): Boolean = executeConfigMutation(if (enabled) "enable" else "disable")
++    suspend fun setConfigEnabled(enabled: Boolean): Boolean = configMutex.withLock {
++        val applied = executeConfigMutationLocked(
++            command = if (enabled) "enable" else "disable",
++            currentKernelCommands = emptyList(),
++            reconcilesSusfsLink = true,
++        )
++        // The command's exit code is not authoritative here: ksud writes the file first and
++        // only afterwards fails on the ksu_susfs hard link. Report what the file says.
++        readPersistedEnabled()?.let { it == enabled } ?: applied
++    }
+ 
+     suspend fun loadStatusInfo(forceRefresh: Boolean = false): SuSFSStatusInfo {
+         if (!forceRefresh) {
+@@ -335,13 +363,15 @@ class SuSFSConfigHelper(
+     private suspend fun executeConfigMutation(
+         command: String,
+         currentKernelCommands: List<String> = emptyList(),
++        reconcilesSusfsLink: Boolean = false,
+     ): Boolean = configMutex.withLock {
+-        executeConfigMutationLocked(command, currentKernelCommands)
++        executeConfigMutationLocked(command, currentKernelCommands, reconcilesSusfsLink)
+     }
+ 
+     private suspend fun executeConfigMutationLocked(
+         command: String,
+         currentKernelCommands: List<String>,
++        reconcilesSusfsLink: Boolean = false,
+     ): Boolean {
+         currentKernelCommands.forEach { currentKernelCommand ->
+             val result = executeSusfsCommand(currentKernelCommand)
+@@ -355,25 +385,49 @@ class SuSFSConfigHelper(
+         }
+ 
+         val result = executeSusfsCommand("config $command")
+-        if (result.success) {
+-            cachedConfig = null
+-            cachedStatusInfo = null
+-        } else {
++        val success = result.success ||
++            (reconcilesSusfsLink && SUSFS_LINK_TAIL_ERRORS.any { it in result.stderr })
++        if (!success) {
+             Log.e(TAG, "SUSFS config command failed: $command: ${result.stderr}")
+         }
+-        return result.success
++        // The config file has been rewritten even when the trailing hard-link reconciliation
++        // failed, so the cached copy is stale on both paths.
++        cachedConfig = null
++        cachedStatusInfo = null
++        return success
++    }
++
++    /** Reads `enabled` from the on-disk config, bypassing ksud and its exit code. */
++    private suspend fun readPersistedEnabled(): Boolean? = withContext(Dispatchers.IO) {
++        val stdout = ArrayList<String>()
++        val read = runCatching {
++            ksuCliRepository.getRootShell().newJob()
++                .add("cat ${shellQuote(SUSFS_CONFIG_PATH)}")
++                .to(stdout, null)
++                .exec()
++        }
++        if (read.isFailure) {
++            Log.w(TAG, "Failed to read persisted SUSFS config", read.exceptionOrNull())
++            return@withContext null
++        }
++
++        runCatching {
++            JSONObject(stdout.joinToString("\n")).getBoolean("enabled")
++        }.onFailure {
++            Log.w(TAG, "Failed to parse persisted SUSFS config", it)
++        }.getOrNull()
+     }
+ 
+     private suspend fun executeSusfsCommand(command: String): CommandResult = withContext(Dispatchers.IO) {
+         try {
+             val stdout = ArrayList<String>()
+             val stderr = ArrayList<String>()
+-            val result = ksuCliRepository.withNewRootShell {
+-                newJob()
+-                    .add("${shellQuote(ksuCliRepository.getKsuDaemonPath())} susfs $command")
+-                    .to(stdout, stderr)
+-                    .exec()
+-            }
++            // Reuse the shared root shell: a fresh shell per command costs a new su process,
++            // and a single config read issues up to three of them.
++            val result = ksuCliRepository.getRootShell().newJob()
++                .add("${shellQuote(ksuCliRepository.getKsuDaemonPath())} susfs $command")
++                .to(stdout, stderr)
++                .exec()
+ 
+             CommandResult(
+                 success = result.isSuccess,
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/susfs/susfs/SuSFSConfig.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/susfs/susfs/SuSFSConfig.kt
+index 37c426de..a4ee0805 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/susfs/susfs/SuSFSConfig.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/susfs/susfs/SuSFSConfig.kt
+@@ -110,29 +110,39 @@ fun SuSFSConfigScreen() {
+         }
+     }
+ 
+-    fun requestRefresh() {
+-        if (isRefreshing) return
+-        isRefreshing = true
+-        coroutineScope.launch {
+-            try {
+-                refreshCoordinator.refresh(forceRefresh = true) { config ->
+-                    configEnabled = config.enabled
++    val requestRefresh: () -> Unit = remember(coroutineScope, refreshCoordinator) {
++        {
++            if (!isRefreshing) {
++                isRefreshing = true
++                coroutineScope.launch {
++                    try {
++                        refreshCoordinator.refresh(forceRefresh = true) { config ->
++                            configEnabled = config.enabled
++                        }
++                    } finally {
++                        isRefreshing = false
++                    }
+                 }
+-            } finally {
+-                isRefreshing = false
+             }
+         }
+     }
+ 
+-    val handleConfigEnabledChange: (Boolean) -> Unit = { newValue ->
+-        coroutineScope.launch {
+-            if (awaitSuSFSBoolean(configHelper) { reply ->
+-                    SuSFSUiAction.SetEnabled(newValue, reply)
++    val handleConfigEnabledChange: (Boolean) -> Unit = remember(
++        coroutineScope,
++        configHelper,
++        snackBarHost,
++        operationFailedMsg,
++    ) {
++        { newValue ->
++            coroutineScope.launch {
++                if (awaitSuSFSBoolean(configHelper) { reply ->
++                        SuSFSUiAction.SetEnabled(newValue, reply)
++                    }
++                ) {
++                    configEnabled = newValue
++                } else {
++                    snackBarHost.showReplacingSnackbar(operationFailedMsg)
+                 }
+-            ) {
+-                configEnabled = newValue
+-            } else {
+-                snackBarHost.showReplacingSnackbar(operationFailedMsg)
+             }
+         }
+     }
+@@ -149,7 +159,7 @@ fun SuSFSConfigScreen() {
+                 configEnabled = configEnabled ?: false,
+                 configEnabledLoaded = configEnabled != null,
+                 onConfigEnabledChange = handleConfigEnabledChange,
+-                onConfigRestored = ::requestRefresh,
++                onConfigRestored = requestRefresh,
+             )
+         },
+         SuSFSConfigSubpage(
+@@ -334,7 +344,7 @@ fun SuSFSConfigScreen() {
+         PullToRefreshBox(
+             state = pullRefreshState,
+             isRefreshing = isRefreshing,
+-            onRefresh = ::requestRefresh,
++            onRefresh = requestRefresh,
+             modifier = Modifier
+                 .fillMaxSize()
+                 .blurSource(),
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/HomeViewModel.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/HomeViewModel.kt
+index 22e253ff..6d34ff63 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/HomeViewModel.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/HomeViewModel.kt
+@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.SharedFlow
+ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.asSharedFlow
+ import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.flowOn
++import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.sync.Mutex
+@@ -65,12 +67,33 @@ class HomeViewModel(
+     private val setBooleanPreference: SetBooleanPreferenceUseCase,
+     private val reboot: RebootUseCase,
+ ) : ViewModel() {
++    private data class ModuleImplementations(
++        val zygisk: String = "None",
++        val metaModule: String = "None",
++    )
++
++    // These probe root-only files under /data/adb/modules, so they only run when the module
++    // set changes: the combine below re-emits on every superuser/count/preference update.
++    // The key includes enabled/remove because the probes skip disabled and removed modules.
++    private val moduleImplementations = moduleRepository.installedModules
++        .map { state -> state.modules.map { Triple(it.id, it.enabled, it.remove) } }
++        .distinctUntilChanged()
++        .map {
++            ModuleImplementations(
++                zygisk = ksuCliRepository.getZygiskImplement(),
++                metaModule = ksuCliRepository.getMetaModuleImplement(),
++            )
++        }
++        .flowOn(Dispatchers.IO)
++        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ModuleImplementations())
++
+     val uiState = combine(
+         homeStateRepository.state,
+         superUserRepository.state,
+         moduleRepository.installedModules,
+         countRepository.state,
+-    ) { homeState, superUserState, moduleState, countState ->
++        moduleImplementations,
++    ) { homeState, superUserState, moduleState, countState, implementations ->
+         val superuserCount = if (superUserState.groups.isNotEmpty()) {
+             superUserState.groups.filter { it.allowSu }.size
+         } else {
+@@ -85,8 +108,8 @@ class HomeViewModel(
+             systemInfo = homeState.systemInfo.copy(
+                 moduleCount = moduleCount,
+                 superuserCount = superuserCount,
+-                zygiskImplement = ksuCliRepository.getZygiskImplement(),
+-                metaModuleImplement = ksuCliRepository.getMetaModuleImplement(),
++                zygiskImplement = implementations.zygisk,
++                metaModuleImplement = implementations.metaModule,
+             ),
+         )
+     }.flowOn(Dispatchers.IO).stateIn(
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/SuSFSViewModel.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/SuSFSViewModel.kt
+index 772c4368..a97ab54b 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/SuSFSViewModel.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/SuSFSViewModel.kt
+@@ -147,13 +147,17 @@ class SuSFSViewModel(
+             is SuSFSUiAction.Refresh -> runOperation(refresh = true, action.reply)
+ 
+             is SuSFSUiAction.SetEnabled -> viewModelScope.launch {
+-                executeBoolean(action.reply) { configUseCase.setConfigEnabled(action.enabled) }
+-                    ?.takeIf { it }
+-                    ?.let {
+-                        mutableState.value = mutableState.value.copy(
+-                            config = mutableState.value.config?.copy(enabled = action.enabled),
+-                        )
+-                    }
++                val applied = executeBoolean(null) { configUseCase.setConfigEnabled(action.enabled) }
++                // Publish what the config file now says instead of the requested value: on
++                // kernels that cannot reconcile the ksu_susfs hard link the command exits
++                // non-zero after a successful write, so the return value alone cannot drive
++                // the UI back into sync.
++                val config = runCatching { configUseCase.refreshConfig() }.getOrNull()
++                if (config != null) {
++                    mutableState.value = mutableState.value.copy(config = config)
++                }
++                val reached = config?.enabled == action.enabled || (config == null && applied == true)
++                action.reply?.complete(SuSFSCommandResult.BooleanValue(reached))
+             }
+ 
+             is SuSFSUiAction.RestoreDefault -> viewModelScope.launch {

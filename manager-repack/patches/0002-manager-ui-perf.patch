@@ -1,0 +1,127 @@
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/component/SuSFSAppSelectionList.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/component/SuSFSAppSelectionList.kt
+index 5356a0a2..51b456e7 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/component/SuSFSAppSelectionList.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/component/SuSFSAppSelectionList.kt
+@@ -39,12 +39,14 @@ fun SuSFSAppSelectionList(
+     header: @Composable () -> Unit,
+ ) {
+     val search = remember { TextFieldState() }
+-    val apps = remember(installedApps, selected, search.text.toString()) {
+-        val installed = installedApps.associateBy { it.packageName }
+-        val missing = (selected - installed.keys).map { SuSFSUidFilterApp(it, it) }
++    val query = search.text.toString()
++    // Kept out of the filter below so a keystroke does not rebuild the package index.
++    val appsByPackage = remember(installedApps) { installedApps.associateBy { it.packageName } }
++    val apps = remember(installedApps, appsByPackage, selected, query) {
++        val missing = (selected - appsByPackage.keys).map { SuSFSUidFilterApp(it, it) }
+         (missing + installedApps).filter {
+-            it.label.contains(search.text, ignoreCase = true) ||
+-                it.packageName.contains(search.text, ignoreCase = true)
++            it.label.contains(query, ignoreCase = true) ||
++                it.packageName.contains(query, ignoreCase = true)
+         }
+     }
+ 
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/HomePage.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/HomePage.kt
+index 45163d88..ca62212c 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/HomePage.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/HomePage.kt
+@@ -583,6 +583,8 @@ private fun StatusCard(
+     onClickJailbreak: () -> Unit = {},
+ ) {
+     val systemStatus = uiState.systemStatus
++    // Os.uname() is a syscall that allocates a StructUname; keep it out of recomposition.
++    val machineArchitecture = remember { Os.uname().machine }
+     val onClick = { _: Offset ->
+         if (systemStatus.isRootAvailable || systemStatus.kernelVersion.isGKI()) {
+             onClickInstall()
+@@ -629,10 +631,10 @@ private fun StatusCard(
+                     }
+ 
+                     // 架构标签
+-                    if (Os.uname().machine != "aarch64") {
++                    if (machineArchitecture != "aarch64") {
+                         Spacer(Modifier.width(6.dp))
+                         LabelText(
+-                            label = Os.uname().machine,
++                            label = machineArchitecture,
+                             containerColor = MaterialTheme.colorScheme.primary,
+                         )
+                     }
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/ModulePage.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/ModulePage.kt
+index febb9248..9041b795 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/ModulePage.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/ModulePage.kt
+@@ -122,6 +122,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.kyant.capsule.ContinuousRoundedRectangle
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+ import org.bakasu.bakasu.R
+@@ -198,7 +200,12 @@ fun ModulePage(bottomPadding: Dp) {
+     val context = LocalContext.current
+     val viewModel = koinViewModel<ModuleViewModel>()
+     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+-    val homeState by koinViewModel<HomeViewModel>().uiState.collectAsStateWithLifecycle()
++    val homeViewModel = koinViewModel<HomeViewModel>()
++    // Only safe mode is used here; collecting the whole dashboard state would recompose the
++    // module list on every unrelated home update (counts, manager update checks, preferences).
++    val isSafeMode by remember(homeViewModel) {
++        homeViewModel.uiState.map { it.systemStatus.isSafeMode }.distinctUntilChanged()
++    }.collectAsStateWithLifecycle(initialValue = false)
+     val snackBarHost = LocalSnackbarHost.current
+     val scope = rememberCoroutineScope()
+     var lastClickTime by remember { mutableStateOf(0L) }
+@@ -323,7 +330,6 @@ fun ModulePage(bottomPadding: Dp) {
+         }
+     }
+ 
+-    val isSafeMode = homeState.systemStatus.isSafeMode
+     val hideInstallButton = isSafeMode || uiState.hasMagisk
+ 
+     val topAppBarState = rememberTopAppBarState()
+@@ -1276,7 +1282,11 @@ fun ModuleItem(
+         val interactionSource = remember { MutableInteractionSource() }
+ 
+         LaunchedEffect(module.dirId) {
+-            viewModel.dispatch(ModuleUiAction.LoadSize(module.dirId))
++            // Scrolling re-enters this effect for every re-composition of the item, and each
++            // request spawns a root shell `du` that serialises with user-initiated commands.
++            if (moduleSizes[module.dirId] == null) {
++                viewModel.dispatch(ModuleUiAction.LoadSize(module.dirId))
++            }
+         }
+ 
+         val sizeStr = moduleSizes[module.dirId]
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/ModuleViewModel.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/ModuleViewModel.kt
+index 1be60977..1584127c 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/ModuleViewModel.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/viewmodel/ModuleViewModel.kt
+@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
+ import androidx.lifecycle.viewModelScope
+ import java.text.Collator
+ import java.util.Locale
++import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.MutableSharedFlow
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.SharedFlow
+@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asSharedFlow
+ import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.flowOn
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.flow.update
+ import kotlinx.coroutines.launch
+@@ -124,7 +126,7 @@ class ModuleViewModel(
+             isNeedRefresh = local.isNeedRefresh,
+             showMoreModuleInfo = preferences.showMoreModuleInfo,
+         )
+-    }.stateIn(viewModelScope, SharingStarted.Eagerly, ModuleUiState())
++    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, ModuleUiState())
+     val uiState: StateFlow<ModuleUiState> = state
+ 
+     suspend fun resolveUpdate(module: InstalledModule): ModuleUpdateVerification {

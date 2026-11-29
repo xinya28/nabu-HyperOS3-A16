@@ -102,12 +102,24 @@ jobs:
       #     cached state until the screen was reopened;
       #   * drop per-command su processes and repeated /data/adb/modules probes on
       #     the home screen, and stabilise a few Compose callbacks.
+      # 0002-manager-ui-perf.patch removes the per-row root-shell `du` storm on the
+      # module list, stops the module page from collecting the whole home
+      # dashboard, moves module filtering/sorting off the main thread, and keeps
+      # Os.uname() plus the SUSFS package index out of recomposition.
       - name: Apply manager source patches
         run: |
           set -euo pipefail
-          PATCH="$GITHUB_WORKSPACE/manager-repack/patches/0001-manager-trust-repack-signature-susfs-refresh.patch"
-          git -C upstream apply --check "$PATCH"
-          git -C upstream apply --verbose "$PATCH"
+          shopt -s nullglob
+          patches=("$GITHUB_WORKSPACE"/manager-repack/patches/*.patch)
+          if [ "${#patches[@]}" -eq 0 ]; then
+            echo "::error::no patches found in manager-repack/patches"
+            exit 1
+          fi
+          for p in "${patches[@]}"; do
+            echo "--- applying $(basename "$p")"
+            git -C upstream apply --check "$p"
+            git -C upstream apply --verbose "$p"
+          done
           echo "--- patched files ---"
           git -C upstream diff --stat
 

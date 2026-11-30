@@ -1,6 +1,6 @@
 <div align="center">
 
-# nabu-HyperOS3-A16 · su-manager
+# nabu-os3-a16 · su-manager
 
 ### 小米平板 5（nabu）HyperOS 3 / Android 16 的 KernelSU 管理器改包流水线
 
@@ -12,7 +12,7 @@
 
 </div>
 
-本仓库是 `nabu-HyperOS3-A16` 的**管理器分支**，只存放 KernelSU 管理器的改包名 / 去特征流水线
+本仓库是 `nabu-os3-a16` 的**管理器分支**，只存放 KernelSU 管理器的改包名 / 去特征流水线
 （`.github/workflows/build-manager.yml` 与 `manager-repack/`），不包含内核构建所需的任何内容。
 内核构建配方见同仓库的 `kernel` 分支。
 

@@ -1,10 +1,11 @@
 # 第三方组件与许可声明
 
-本项目（仓库根目录的 CI 配方、配置片段、补丁与脚本）以 **GPL-2.0-only** 发布，全文见 [LICENSE](LICENSE)。
+本项目（仓库根目录的 CI 配方、配置片段、补丁与脚本）以 **GPL-2.0-only** 发布，全文见 [LICENSE](LICENSE)；
+`pen/` 子目录中的自有代码以 **MIT** 发布，见 [pen/LICENSE](pen/LICENSE)。
 
-仓库本身**不包含内核源码**，构建时由 GitHub Actions 从上游仓库拉取（见 `kernel` 分支）。下列组件的著作权归各自作者所有，
-其许可条款独立于本项目；构建产物（`Image`、`boot.img`、AnyKernel3 zip）作为上游作品的衍生作品，
-一并受相应许可约束。
+内核源码位于 `kernel-src` 分支（上游内核树的单提交快照）；构建时由 GitHub Actions 直接克隆该分支。
+下列组件的著作权归各自作者所有，其许可条款独立于本项目；构建产物（`Image`、`boot.img`、AnyKernel3 zip）
+作为上游作品的衍生作品，一并受相应许可约束。
 
 ## 内核源码
 
@@ -25,6 +26,16 @@
 
 管理器的改包名 / 去特征版本由本项目的 CI（`.github/workflows/build-manager.yml`）在上游源码基础上
 自动化修改并重新签名，其衍生作品同样受 GPL-2.0 约束。
+
+## 笔侧键修复（`pen/`）
+
+| 项目 | 许可 | 用途 |
+|---|---|---|
+| [josb25/crdroid-nabu-pen-buttons](https://github.com/josb25/crdroid-nabu-pen-buttons) | MIT | 固件级侧键修复的逆向结论、NDS32 指令语义与 CRC 参考值 |
+| [FlowerLing/dell-pen-bridge-liuqin](https://github.com/FlowerLing/dell-pen-bridge-liuqin) | 见上游仓库 | PN7522W 桥接方案的早期实现 |
+
+`pen/` 不分发任何 Novatek 固件二进制，脚本仅对用户自有设备上的镜像做字节级修改。
+完整声明见 [pen/NOTICE.md](pen/NOTICE.md)。
 
 ## 刷写与打包工具
 

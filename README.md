@@ -69,4 +69,5 @@
 
 ## 许可
 
-[GPL-2.0-only](LICENSE) · 第三方组件与源码获取方式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+仓库根目录内容与内核构建产物以 [GPL-2.0-only](LICENSE) 发布；`pen/` 子目录中的自有代码以 MIT 发布，见 [pen/LICENSE](pen/LICENSE)。
+第三方组件与源码获取方式见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

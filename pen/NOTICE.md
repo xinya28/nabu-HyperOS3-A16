@@ -1,8 +1,8 @@
 # 第三方声明
 
-本仓库不分发任何 Novatek 固件二进制，也不包含第三方源代码的副本。
-`scripts/patch_firmware.py` / `scripts/patch_boot.py` 只对**用户自己设备上**的镜像做事，
-并把 25 个字节的改动写死成事实数据（`patches/v25-changes.json`）。
+本目录不分发任何 Novatek 固件二进制，也不包含第三方源代码的副本。
+`scripts/patch_firmware.py` / `scripts/patch_boot.py` 只对**用户自己设备上**的镜像做到字节修改，
+改动数据以补丁规格文件的形式记录（`patches/fw01-pen-v0x35.json`、`patches/fw01-v0x19.json`）。
 
 ## 1. josb25/crdroid-nabu-pen-buttons
 

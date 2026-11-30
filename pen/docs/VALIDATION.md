@@ -6,7 +6,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 设备 | `bc9522ff`，小米平板 5 `nabu` |
+| 设备 | 小米平板 5 `nabu`（SM8150-AC，设备序列号已隐去） |
 | 内核 | `4.14.180-perf #21 SMP PREEMPT Sat Nov 28 16:25:11 UTC 2026` |
 | 取证 | 2026-11-30，`adb shell`（root）只读执行 |
 | 镜像 | 基线 `out/boot-k50.img` = `f1275757836bbc2b9edb64d388673cf015f6c4b7cfe88ec2a22d8b0a63885dae` |
@@ -87,7 +87,9 @@ v25 与 v0x35 两份镜像在窗口两侧的字节一致率：
 
 两个镜像都由 `scripts/patch_boot.py` 从基线产出，脚本断言变化字节全部落在固件块内。
 
-## 4. 待做的真机验证（未做）
+## 4. 真机验证步骤
+
+验证结果见第 5 节；本节记录可复现的操作步骤。
 
 ```sh
 fastboot flash boot boot-pen-v2.img      # 或 boot-pen-v2-all.img
@@ -157,13 +159,10 @@ dmesg 显示 `novatek_nt36523_k82_fw01_pen.bin` 两次刷写均成功（开机 2
 
 ## 6. 仍未做的事
 
-* **补丁已进内核源码**：`xinya28/nabu-HyperOS3-A16` 的 `kernel-src` 分支已包含修改后的
+* **补丁已进内核源码**：`xinya28/nabu-os3-a16` 的 `kernel-src` 分支已包含修改后的
   `firmware/novatek_nt36523_k82_fw01_pen.bin.ihex`（commit `ef1527d`），CI 构建
   `nabu-kernel-src-52` 的 `Image` 里已补丁窗口 = 1、未补丁窗口 = 5（旧镜像为 0 / 6），
-  即构建自带该修复，不再是手工刷入才有的状态；
+  即构建自带该修复；仅在此提交之前构建的镜像不含该修复；
 * 未对 v0x35 做完整反汇编（只做了窗口与周边字节对比）；
 * 未验证 v0x35 的上报校验和范围是否与 v25 完全相同（短时间书写未出现坐标/压力异常，但没有长时间压测）；
-* 未实现 KernelSU 模块（原因见 README 第 4 节）；
-* **补丁只存在于已刷入的 boot 镜像里**：任何重新构建或刷写内核（例如 CI 产出的镜像）都会覆盖它。
-  要长期保持，需要把同样的 25 字节做进内核源码的
-  `firmware/novatek_nt36523_k82_fw01_pen.bin.ihex`，让构建自己带上。
+* 未实现 KernelSU 模块（原因见 README 第 4 节）。

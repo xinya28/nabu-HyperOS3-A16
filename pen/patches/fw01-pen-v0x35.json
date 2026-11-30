@@ -1,0 +1,34 @@
+{
+  "description": "Dell PN7522W side-button repair for novatek_nt36523_k82_fw01_pen.bin (fw_ver 0x35), the built-in firmware nabu actually flashes on every boot. Offsets are firmware-file offsets. CRC-32/MPEG-2, poly 0x04c11db7, init 0xffffffff, no reflection, no final xor.",
+  "firmware_name": "novatek_nt36523_k82_fw01_pen.bin",
+  "kernel_image_offset": "0x01B04F00",
+  "fw_ver": "0x35",
+  "input_sha256": "8b845514621ebfd95759a0919f3aa3d825314abb478a7cad1c3fb4c6872b70b5",
+  "output_sha256": "e2e6b55d0ea64b08e428beabdb4beebc78add91a9765328f159b699b0f5bfdf8",
+  "size": 196608,
+  "instruction_window": {
+    "offset": "0x15B70",
+    "old": "84001003004c00010041",
+    "new": "020100201003004c9208",
+    "old_asm": ["movi55 r0, 0", "sbi r0, [r6+0x4c]", "lbi r0, [r2+0x41]"],
+    "new_asm": ["lhi r0, [r2+0x40]", "sbi r0, [r6+0x4c]", "srli45 r0, 8"]
+  },
+  "crc_fields": [
+    {"offset": "0x00018", "before": "232d505d", "after": "dadbe7e4", "role": "ILM section CRC (header 1)"},
+    {"offset": "0x000FC", "before": "cc25a954", "after": "3790701b", "role": "header 1 CRC"},
+    {"offset": "0x00118", "before": "232d505d", "after": "dadbe7e4", "role": "ILM section CRC (header 2)"},
+    {"offset": "0x001FC", "before": "f66dc9f8", "after": "0dd810b7", "role": "header 2 CRC"}
+  ],
+  "dlm_section": {"offset": "0x22000", "size": 49551, "crc": "341518a9", "unchanged": true},
+  "change_count": 25,
+  "changed_offsets": [
+    "0x00018", "0x00019", "0x0001A", "0x0001B",
+    "0x000FC", "0x000FD", "0x000FE", "0x000FF",
+    "0x00118", "0x00119", "0x0011A", "0x0011B",
+    "0x001FC", "0x001FD", "0x001FE", "0x001FF",
+    "0x15B70", "0x15B71", "0x15B72", "0x15B73", "0x15B74", "0x15B75",
+    "0x15B77", "0x15B78", "0x15B79"
+  ],
+  "validated_on_device": false,
+  "notes": "Instruction semantics ported from the v0x19 build, where josb25 validated the identical 10-byte window. The surrounding 128 bytes are 97% identical between the two builds."
+}

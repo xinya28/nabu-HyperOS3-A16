@@ -101,12 +101,12 @@ patches/nabu_autosleep_gate.c          屏幕状态门控实现
 tools/repack_boot.js                   替换 boot.img 中的内核
 scripts/                               AnyKernel3 打包与真机诊断脚本
 docs/                                  设计与排查记录
-battery-overlay/                       电池容量 RRO（已拆分到独立仓库 nabu-battery-fix，此处为原副本）
+battery-overlay/                       电池容量 RRO（已拆分到 nabu-os3-a16-module 的 battery-fix 分支，此处为原副本）
 ```
 
 > 本分支保留了拆分前的完整快照（含 `build-manager.yml` 与 `manager-repack/`、`battery-overlay/` 的原副本）。
-> 管理器流水线以 `su-manager` 分支为准，电池容量修正以独立仓库
-> [nabu-battery-fix](https://github.com/xinya28/nabu-battery-fix) 为准。
+> 管理器流水线以 `su-manager` 分支为准，电池容量修正以
+> [nabu-os3-a16-module](https://github.com/xinya28/nabu-os3-a16-module) 的 `battery-fix` 分支为准。
 
 ## 配套管理器
 

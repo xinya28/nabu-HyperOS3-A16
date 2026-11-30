@@ -40,6 +40,8 @@
 | KSU 管理器 APK（原版 / 改包名版） | [Releases](../../releases) |
 | KSU 模块（调度 / 电池显示 / ADB 常驻） | [nabu-os3-a16-module](https://github.com/xinya28/nabu-os3-a16-module) 的 Releases |
 
+发布约定：**经过真机验证的产物发布为正式 release；未在真机验证（仅构建与签名校验通过）的产物发布为 pre-release**，并在发布说明中标注验证范围。
+
 ## 相关仓库
 
 | 仓库 | 用途 |

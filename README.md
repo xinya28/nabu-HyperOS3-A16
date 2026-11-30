@@ -67,10 +67,10 @@
 # 确认 slot（本机为 _a）
 adb shell getprop ro.boot.slot_suffix
 
-# 刷入（v1.2.0 预发布资产；v1.1.0 正式版对应 boot-nabu-perf-sched.img）
-fastboot flash boot_a boot-nabu-pen.img
+# 刷入（各版本的 boot 分区镜像都叫 boot.img，按 tag 区分：v1.2.0 含笔侧键修复，v1.1.0 为调度版）
+fastboot flash boot_a boot.img
 
-# 回滚到 ROM 原厂内核
+# 回滚：刷回 ROM 原包里的 boot.img，或刷入前备份的那份
 fastboot flash boot_a <ROM 包内的 boot.img>
 ```
 

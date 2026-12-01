@@ -1,5 +1,8 @@
 # battery-overlay
 
+> **AI 声明**：本文档由 AI 智能体（DeepSeek Harness）撰写与维护，可能包含错误、过时或未经复核的内容。
+> 文中涉及刷写分区、替换内核、修改系统文件等不可逆操作，执行前请自行核对设备型号与命令，并做好备份；据此操作的风险由操作者承担。
+
 Android 16 / HyperOS 3 on Xiaomi Pad 5 (nabu) keeps reporting a **1000 mAh**
 battery because `framework-res.apk` ships the AOSP default power profile:
 

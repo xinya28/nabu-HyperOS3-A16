@@ -41,7 +41,7 @@
 |---|---|
 | 内核镜像（boot.img / AnyKernel3 / Image） | [Releases](../../releases) |
 | KSU 管理器 APK（原版 / 改包名版） | [Releases](../../releases) |
-| KSU 模块（调度 / 电池显示 / ADB 常驻） | [nabu-os3-a16-module](https://github.com/xinya28/nabu-os3-a16-module) 的 Releases |
+| KSU 工具箱（调度 / 电池显示 / ADB 常驻 / 侧键） | [nabu-os3-a16-toolbox](https://github.com/xinya28/nabu-os3-a16-toolbox) 的 Releases |
 
 发布约定：**经过真机验证的产物发布为正式 release；未在真机验证（仅构建与签名校验通过）的产物发布为 pre-release**，并在发布说明中标注验证范围。
 
@@ -49,7 +49,7 @@
 
 | 仓库 | 用途 |
 |---|---|
-| [nabu-os3-a16-module](https://github.com/xinya28/nabu-os3-a16-module) | 配套 KSU 模块合并仓库，每个模块一个分支，产物见其 Releases |
+| [nabu-os3-a16-toolbox](https://github.com/xinya28/nabu-os3-a16-toolbox) | 配套 KSU 工具箱：调度、电池容量、ADB 保活、侧键四合一模块（`nabu_toolbox`），WebUI 内开关 |
 | [nabu-os4-port](https://github.com/xinya28/nabu-os4-port) | HyperOS 4 移植线，独立仓库，与本仓库互不依赖 |
 | [dell-pn7522w-bridge-nabu](https://github.com/xinya28/dell-pn7522w-bridge-nabu)（已归档） | 早期 kprobe + uinput 桥接尝试，已被 `pen/` 的固件方案取代 |
 

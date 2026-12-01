@@ -1,5 +1,8 @@
 # 第三方声明
 
+> **AI 声明**：本文档由 AI 智能体（DeepSeek Harness）撰写与维护，可能包含错误、过时或未经复核的内容。
+> 文中涉及刷写分区、替换内核、修改系统文件等不可逆操作，执行前请自行核对设备型号与命令，并做好备份；据此操作的风险由操作者承担。
+
 本目录不分发任何 Novatek 固件二进制，也不包含第三方源代码的副本。
 `scripts/patch_firmware.py` / `scripts/patch_boot.py` 只对**用户自己设备上**的镜像做到字节修改，
 改动数据以补丁规格文件的形式记录（`patches/fw01-pen-v0x35.json`、`patches/fw01-v0x19.json`）。

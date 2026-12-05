@@ -70,17 +70,17 @@
 # 确认 slot（本机为 _a）
 adb shell getprop ro.boot.slot_suffix
 
-# 刷入（各版本的 boot 分区镜像都叫 boot.img，按 tag 区分：v1.2.0 含笔侧键修复，v1.1.0 为调度版）
-fastboot flash boot_a boot.img
+# 刷入（资产名格式为 boot-<YYMMDD>-<commit>.img，每个 release 自带对应镜像）
+fastboot flash boot_a boot-261130-d2d31da.img   # 以 release 内的实际文件名为准
 
 # 回滚：刷回 ROM 原包里的 boot.img，或刷入前备份的那份
 fastboot flash boot_a <ROM 包内的 boot.img>
 ```
 
 也可在 Recovery 或 KSU 管理器内刷入对应的 AnyKernel3 包
-（v1.2.0 为 `nabu-kernel-pen-anykernel3.zip`，v1.1.0 为 `nabu-kernel-perf-sched-anykernel3.zip`）。
+（v1.2.0 为 `anykernel3-261130-d2d31da.zip`，v1.1.0 为 `anykernel3-261129-3e92187.zip`，命名规则同上）。
 
-`boot.img` 为 header v3 格式，仅替换内核，ramdisk 保持原样；`tools/repack_boot.js` 已做过去回字节校验。
+`boot-*.img` 为 header v3 格式，仅替换内核，ramdisk 保持原样；`tools/repack_boot.js` 已做过去回字节校验。
 
 ## 实测数据
 

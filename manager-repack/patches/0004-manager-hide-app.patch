@@ -1,12 +1,12 @@
 diff --git a/manager/app/build.gradle.kts b/manager/app/build.gradle.kts
-index 0bd8908d..8762c939 100644
+index 0bd8908d..8ba9d4d0 100644
 --- a/manager/app/build.gradle.kts
 +++ b/manager/app/build.gradle.kts
 @@ -137,6 +137,7 @@ android {
  
          val isPrBuild = rootProject.extra["isPrBuild"] as Boolean
          buildConfigField("boolean", "IS_PR_BUILD", isPrBuild.toString())
-+        buildConfigField("String", "MANAGER_KEYSTORE_PASSWORD", "\"${project.findProperty("KEYSTORE_PASSWORD") ?: ""}\"")
++        buildConfigField("String", "MANAGER_KEYSTORE_PASSWORD", "\"${project.findProperty("KEYSTORE_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD") ?: ""}\"")
          resValue("string", "app_name", managerName)
  
          externalNativeBuild {
@@ -54,10 +54,10 @@ index efdfd9e6..8c25f458 100644
              )
 diff --git a/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
 new file mode 100644
-index 00000000..fc5d1a2c
+index 00000000..cbed3c4c
 --- /dev/null
 +++ b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,424 @@
 +package org.bakasu.bakasu.domain.hide
 +
 +import android.content.Context
@@ -441,7 +441,9 @@ index 00000000..fc5d1a2c
 +     * 所以只在运行时查找。用 `BuildConfig::class` 而不是类名字符串，避免混淆后类名变化导致查找失败。
 +     */
 +    private fun readBuildConfigPassword(): String? =
-+        readBuildConfigField(PASSWORD_FIELD) ?: readBuildConfigField(PASSWORD_FIELD_CI)
++        // 直接引用编译期常量：值会被内联进代码，R8 裁剪/改名都不影响；反射在 Release 包里不可靠。
++        BuildConfig.MANAGER_KEYSTORE_PASSWORD.takeIf { it.isNotBlank() }
++            ?: readBuildConfigField(PASSWORD_FIELD)
 +
 +    private fun readBuildConfigField(fieldName: String): String? = runCatching {
 +        BuildConfig::class.java.getField(fieldName).get(null) as? String

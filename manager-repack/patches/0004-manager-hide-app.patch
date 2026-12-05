@@ -24,7 +24,7 @@ index 28fe95e0..5073148c 100644
          )
          val installIntent = Intent(Intent.ACTION_VIEW).apply {
 diff --git a/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt b/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
-index 30468b8a..05bb23de 100644
+index 30468b8a..83425145 100644
 --- a/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
 +++ b/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
 @@ -51,6 +51,7 @@ class KsuCliRepository(context: Context) {
@@ -35,7 +35,17 @@ index 30468b8a..05bb23de 100644
      private val shellLock = Any()
      private var rootShell: Shell? = null
      private var globalMountShell: Shell? = null
-@@ -437,7 +438,7 @@ class KsuCliRepository(context: Context) {
+@@ -193,7 +194,8 @@ class KsuCliRepository(context: Context) {
+         // Repacked builds carry their own signing key. Accept them when the kernel has been
+         // told to trust exactly this signature (`ksud kernel dynamic-manager set-apk`), since
+         // that registration - not the official key - is what actually grants root.
+-        val dynamicSignature = runCatching { Natives.getDynamicManager() }.getOrNull()
++        // 走 CLI 读取（Natives 那条路径在隐藏版里拿不到值，会让官方校验误判）
++        val dynamicSignature = getDynamicManagerConfig()
+             ?.takeIf { it.isValid() }
+             ?.let { it.size to it.hash.lowercase() }
+         if (signature == dynamicSignature) return@withContext true
+@@ -437,7 +439,7 @@ class KsuCliRepository(context: Context) {
      ): Boolean {
          val result =
              flashWithIO(

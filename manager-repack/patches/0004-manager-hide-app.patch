@@ -54,15 +54,14 @@ index efdfd9e6..8c25f458 100644
              )
 diff --git a/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
 new file mode 100644
-index 00000000..582eb58a
+index 00000000..599791a0
 --- /dev/null
 +++ b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,425 @@
 +package org.bakasu.bakasu.domain.hide
 +
 +import android.content.Context
 +import com.android.apksig.ApkSigner
-+import com.android.apksig.SignerConfig
 +import java.io.BufferedInputStream
 +import java.io.BufferedOutputStream
 +import java.io.ByteArrayOutputStream
@@ -417,7 +416,7 @@ index 00000000..582eb58a
 +            .sign()
 +    }
 +
-+    private fun loadSignerConfig(context: Context, password: String): SignerConfig {
++    private fun loadSignerConfig(context: Context, password: String): ApkSigner.SignerConfig {
 +        val keyStore = KeyStore.getInstance(KEYSTORE_TYPE)
 +        context.assets.open(KEYSTORE_ASSET).use { input ->
 +            keyStore.load(input, password.toCharArray())
@@ -433,7 +432,7 @@ index 00000000..582eb58a
 +            ?.takeIf { it.isNotEmpty() }
 +            ?: listOfNotNull(keyStore.getCertificate(KEYSTORE_ALIAS) as? X509Certificate)
 +        if (certificates.isEmpty()) throw IOException("certificate of $KEYSTORE_ALIAS is missing")
-+        return SignerConfig.Builder(privateKey, certificates)
++        return ApkSigner.SignerConfig.Builder(KEYSTORE_ALIAS, privateKey, certificates)
 +            .setV1SigningEnabled(false)
 +            .setV2SigningEnabled(true)
 +            .setV3SigningEnabled(false)

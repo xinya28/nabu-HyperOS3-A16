@@ -529,10 +529,10 @@ index 7493628c..004bb7bd 100644
      data object OpenSourceLicense : Route
 diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/hide/HideAppScreen.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/hide/HideAppScreen.kt
 new file mode 100644
-index 00000000..f537f2f9
+index 00000000..6e3298a1
 --- /dev/null
 +++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/hide/HideAppScreen.kt
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,164 @@
 +package org.bakasu.bakasu.ui.screen.hide
 +
 +import android.content.Context
@@ -586,6 +586,7 @@ index 00000000..f537f2f9
 +    var busy by remember { mutableStateOf(false) }
 +    var status by remember { mutableStateOf("") }
 +    val available = remember { HiddenApkBuilder.isAvailable(context) }
++    val nameValid = isValidPackageName(newPkg, currentPkg.length)
 +
 +    Scaffold(
 +        topBar = {
@@ -607,9 +608,22 @@ index 00000000..f537f2f9
 +                stringResource(R.string.hide_current_package, currentPkg),
 +                style = MaterialTheme.typography.bodyMedium,
 +            )
-+            Text(
-+                stringResource(R.string.hide_new_package, newPkg),
-+                style = MaterialTheme.typography.bodyMedium,
++            androidx.compose.material3.OutlinedTextField(
++                value = newPkg,
++                onValueChange = { newPkg = it.trim() },
++                label = { Text(stringResource(R.string.hide_new_package_label)) },
++                singleLine = true,
++                isError = !nameValid,
++                supportingText = {
++                    Text(
++                        if (nameValid) {
++                            stringResource(R.string.hide_name_ok, currentPkg.length)
++                        } else {
++                            stringResource(R.string.hide_name_invalid, currentPkg.length, newPkg.length)
++                        },
++                    )
++                },
++                modifier = Modifier.fillMaxWidth(),
 +            )
 +            Text(
 +                stringResource(R.string.hide_length_note, currentPkg.length),
@@ -627,7 +641,7 @@ index 00000000..f537f2f9
 +
 +            Button(
 +                modifier = Modifier.fillMaxWidth(),
-+                enabled = available && !busy,
++                enabled = available && !busy && nameValid,
 +                onClick = {
 +                    busy = true
 +                    status = context.getString(R.string.hide_status_building)
@@ -667,6 +681,12 @@ index 00000000..f537f2f9
 +    }
 +}
 +
++/** 包名合法性：长度必须与原包一致（原地替换的前提），且符合 Android 包名规则。 */
++private fun isValidPackageName(name: String, expectedLength: Int): Boolean {
++    if (name.length != expectedLength) return false
++    val segment = "[a-zA-Z][a-zA-Z0-9_]*"
++    return Regex("^$segment(?:\\.$segment)+$").matches(name)
++}
 +/** 用 root 执行 pm install，避免依赖 FileProvider 的 authority 是否与包名一致。 */
 +private fun installApk(context: Context, apk: File) {
 +    val cmd = "pm install -r -d '${apk.absolutePath}'"
@@ -753,10 +773,10 @@ index 9e3163c6..e613d933 100644
          )
          return uri to uri
 diff --git a/manager/app/src/main/res/values-zh-rCN/strings.xml b/manager/app/src/main/res/values-zh-rCN/strings.xml
-index 82a52970..66fb4827 100644
+index 82a52970..0fb92d89 100644
 --- a/manager/app/src/main/res/values-zh-rCN/strings.xml
 +++ b/manager/app/src/main/res/values-zh-rCN/strings.xml
-@@ -681,4 +681,18 @@
+@@ -681,4 +681,21 @@
      <string name="susfs_uid_filter_search">搜索应用</string>
      <string name="susfs_uid_filter_loading">正在加载应用…</string>
      <string name="local_network_permission_description">检查更新链接位于本地网络的模块需要申请本地网络权限。</string>
@@ -774,12 +794,15 @@ index 82a52970..66fb4827 100644
 +    <string name="hide_status_done">已生成并启动安装：%1$s</string>
 +    <string name="hide_status_failed">失败：%1$s</string>
 +    <string name="hide_notes">1. 隐藏版使用同一张证书签名，内核的管理器授权继续有效；\n2. 两个管理器可以共存，确认新版可用后再卸载原管理器；\n3. 安装通过 root 执行 pm install。</string>
++    <string name="hide_new_package_label">新包名</string>
++    <string name="hide_name_ok">合法：%1$d 个字符，与当前包名等长。</string>
++    <string name="hide_name_invalid">必须是合法的包名，且长度正好 %1$d 个字符（当前 %2$d 个）。</string>
  </resources>
 diff --git a/manager/app/src/main/res/values/strings.xml b/manager/app/src/main/res/values/strings.xml
-index 352a1421..81be8f68 100644
+index 352a1421..b3289fa7 100644
 --- a/manager/app/src/main/res/values/strings.xml
 +++ b/manager/app/src/main/res/values/strings.xml
-@@ -686,4 +686,18 @@
+@@ -686,4 +686,21 @@
      <string name="susfs_sus_path_uid_filter_description">Select apps that can see paths hidden by SUSFS. Other ordinary apps cannot see these paths. Only app UIDs 10000–19999 can be selected. Changes take effect immediately and are restored after reboot. Apps sharing a UID are affected together.</string>
      <string name="susfs_uid_filter_search">Search apps</string>
      <string name="susfs_uid_filter_loading">Loading apps…</string>
@@ -797,4 +820,7 @@ index 352a1421..81be8f68 100644
 +    <string name="hide_status_done">Built and started install: %1$s</string>
 +    <string name="hide_status_failed">Failed: %1$s</string>
 +    <string name="hide_notes">1. The hidden build is signed with the same certificate, so the kernel keeps trusting it.\n2. Both managers can coexist; uninstall the original after confirming the new one works.\n3. Installation runs pm install through root.</string>
++    <string name="hide_new_package_label">New package name</string>
++    <string name="hide_name_ok">Valid: %1$d characters, same as the current package.</string>
++    <string name="hide_name_invalid">Must be a valid package name of exactly %1$d characters (currently %2$d).</string>
  </resources>

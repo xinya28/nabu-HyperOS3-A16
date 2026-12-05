@@ -24,7 +24,7 @@ index 28fe95e0..5073148c 100644
          )
          val installIntent = Intent(Intent.ACTION_VIEW).apply {
 diff --git a/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt b/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
-index efdfd9e6..8c25f458 100644
+index efdfd9e6..6f5e4796 100644
 --- a/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
 +++ b/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
 @@ -39,6 +39,7 @@ class KsuCliRepository(context: Context) {
@@ -35,7 +35,23 @@ index efdfd9e6..8c25f458 100644
      private val shellLock = Any()
      private var rootShell: Shell? = null
      private var globalMountShell: Shell? = null
-@@ -401,7 +402,7 @@ class KsuCliRepository(context: Context) {
+@@ -171,8 +172,13 @@ class KsuCliRepository(context: Context) {
+         val out = shell.newJob()
+             .add("${getKsuDaemonPath()} debug get-sign ${shellQuote(packageResourcePath)}")
+             .to(ArrayList<String>(), null).exec().out
+-        out.firstOrNull()?.trim()
+-            .orEmpty() == "size: 0x377, hash: d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64"
++        val actual = out.firstOrNull()?.trim().orEmpty()
++        if (actual == "size: 0x377, hash: d3469712b6214462764a1d8d3e5cbe1d6819a0b629791b9f4101867821f1df64") {
++            return@withContext true
++        }
++        // 机内隐藏版用设备自签证书，内核已把它注册为动态管理器，同样视为受信任。
++        val registered = getDynamicManagerConfig() ?: return@withContext false
++        registered.hash.isNotBlank() && actual.endsWith(registered.hash, ignoreCase = true)
+     }
+ 
+     suspend fun getFeatureStatus(feature: String): String = withContext(Dispatchers.IO) {
+@@ -401,7 +407,7 @@ class KsuCliRepository(context: Context) {
      ): Boolean {
          val result =
              flashWithIO(

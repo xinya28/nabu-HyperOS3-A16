@@ -54,10 +54,10 @@ index efdfd9e6..8c25f458 100644
              )
 diff --git a/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
 new file mode 100644
-index 00000000..599791a0
+index 00000000..fc5d1a2c
 --- /dev/null
 +++ b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
-@@ -0,0 +1,425 @@
+@@ -0,0 +1,422 @@
 +package org.bakasu.bakasu.domain.hide
 +
 +import android.content.Context
@@ -432,11 +432,8 @@ index 00000000..599791a0
 +            ?.takeIf { it.isNotEmpty() }
 +            ?: listOfNotNull(keyStore.getCertificate(KEYSTORE_ALIAS) as? X509Certificate)
 +        if (certificates.isEmpty()) throw IOException("certificate of $KEYSTORE_ALIAS is missing")
-+        return ApkSigner.SignerConfig.Builder(KEYSTORE_ALIAS, privateKey, certificates)
-+            .setV1SigningEnabled(false)
-+            .setV2SigningEnabled(true)
-+            .setV3SigningEnabled(false)
-+            .build()
++        // v1/v2/v3 开关属于 ApkSigner.Builder，不在这里设置
++        return ApkSigner.SignerConfig.Builder(KEYSTORE_ALIAS, privateKey, certificates).build()
 +    }
 +
 +    /**

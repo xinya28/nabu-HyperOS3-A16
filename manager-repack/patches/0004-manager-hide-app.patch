@@ -31,12 +31,33 @@ index 28fe95e0..5073148c 100644
              target,
          )
          val installIntent = Intent(Intent.ACTION_VIEW).apply {
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt b/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
+index efdfd9e6..8c25f458 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/data/shell/KsuCli.kt
+@@ -39,6 +39,7 @@ class KsuCliRepository(context: Context) {
+     }
+ 
+     private val nativeLibraryDir = context.applicationInfo.nativeLibraryDir
++    private val managerPackageName = context.packageName
+     private val shellLock = Any()
+     private var rootShell: Shell? = null
+     private var globalMountShell: Shell? = null
+@@ -401,7 +402,7 @@ class KsuCliRepository(context: Context) {
+     ): Boolean {
+         val result =
+             flashWithIO(
+-                "${getKsuDaemonPath()} uninstall --package-name ${BuildConfig.APPLICATION_ID}",
++                "${getKsuDaemonPath()} uninstall --package-name ${managerPackageName}",
+                 onStdout,
+                 onStderr,
+             )
 diff --git a/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
 new file mode 100644
-index 00000000..b1ac60aa
+index 00000000..582eb58a
 --- /dev/null
 +++ b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,426 @@
 +package org.bakasu.bakasu.domain.hide
 +
 +import android.content.Context
@@ -58,6 +79,7 @@ index 00000000..b1ac60aa
 +import java.util.zip.ZipEntry
 +import java.util.zip.ZipInputStream
 +import java.util.zip.ZipOutputStream
++import org.bakasu.bakasu.BuildConfig
 +
 +/**
 + * 机内“改包名重打包”引擎。
@@ -72,6 +94,9 @@ index 00000000..b1ac60aa
 +    private const val KEYSTORE_ALIAS = "ksu-manager"
 +    private const val KEYSTORE_TYPE = "PKCS12"
 +    private const val PASSWORD_FIELD = "KEYSTORE_PASSWORD"
++
++    /** CI 打包时在 app/build.gradle.kts 里实际注入的字段名，与 [PASSWORD_FIELD] 二者取其一。 */
++    private const val PASSWORD_FIELD_CI = "MANAGER_KEYSTORE_PASSWORD"
 +
 +    private const val MANIFEST_ENTRY = "AndroidManifest.xml"
 +    private const val RESOURCES_ENTRY = "resources.arsc"
@@ -280,7 +305,7 @@ index 00000000..b1ac60aa
 +        return output.toByteArray()
 +    }
 +
-+    /** v1 签名残留（`META-INF/*.SF`、`*.RSA`、`*.DSA`、`*.EC`、`*.MF`）会让重签后的 APK 校验失败。 */
++    /** v1 签名残留（`META-INF` 下的 `.SF`、`.RSA`、`.DSA`、`.EC`、`.MF` 文件）会让重签后的 APK 校验失败。 */
 +    private fun isV1SignatureFile(name: String): Boolean {
 +        if (!name.startsWith("META-INF/")) return false
 +        return v1SignatureSuffixes.any { name.endsWith(it, ignoreCase = true) }
@@ -350,8 +375,10 @@ index 00000000..b1ac60aa
 +            val isPackage = value == oldPackage
 +            // 还需要处理“包名.xxx”形式的字符串（fileprovider/webui 等 authority、自定义权限）；
 +            // 紧随其后的大写字母开头的通常是类名，改掉会导致组件找不到类，所以跳过
-+            val isChild = !isPackage && value.length > oldLength + 1 &&
-+                value.startsWith(oldPackage) && value[oldLength] == '.'
++            val isChild = !isPackage &&
++                value.length > oldLength + 1 &&
++                value.startsWith(oldPackage) &&
++                value[oldLength] == '.'
 +            if (!isPackage && !isChild) continue
 +            if (isChild && value[oldLength + 1].isUpperCase()) continue
 +            if (isPackage) foundPackage = true
@@ -414,12 +441,14 @@ index 00000000..b1ac60aa
 +    }
 +
 +    /**
-+     * 通过反射读取 `BuildConfig.KEYSTORE_PASSWORD`：该字段由 CI 打包时注入，
-+     * 本地直接引用会让没有注入字段的构建编译失败，所以只在运行时查找。
++     * 通过反射读取 CI 注入的 keystore 密码字段：本地直接引用会让没有注入字段的构建编译失败，
++     * 所以只在运行时查找。用 `BuildConfig::class` 而不是类名字符串，避免混淆后类名变化导致查找失败。
 +     */
-+    private fun readBuildConfigPassword(): String? = runCatching {
-+        val field = Class.forName("org.bakasu.bakasu.BuildConfig").getField(PASSWORD_FIELD)
-+        field.get(null) as? String
++    private fun readBuildConfigPassword(): String? =
++        readBuildConfigField(PASSWORD_FIELD) ?: readBuildConfigField(PASSWORD_FIELD_CI)
++
++    private fun readBuildConfigField(fieldName: String): String? = runCatching {
++        BuildConfig::class.java.getField(fieldName).get(null) as? String
 +    }.getOrNull()?.takeIf { it.isNotBlank() }
 +
 +    private fun readU16(bytes: ByteArray, offset: Int): Int =
@@ -651,7 +680,7 @@ index 00000000..f537f2f9
 +    }
 +}
 diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/SettingsPage.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/SettingsPage.kt
-index 845acaca..77c68163 100644
+index 845acaca..6052c9fc 100644
 --- a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/SettingsPage.kt
 +++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/SettingsPage.kt
 @@ -33,6 +33,7 @@ import androidx.compose.material.icons.twotone.Delete
@@ -662,7 +691,24 @@ index 845acaca..77c68163 100644
  import androidx.compose.material.icons.twotone.Fence
  import androidx.compose.material.icons.twotone.FolderDelete
  import androidx.compose.material.icons.twotone.FolderOff
-@@ -559,6 +560,24 @@ fun SettingsPage(bottomPadding: Dp) {
+@@ -83,7 +84,6 @@ import java.time.format.DateTimeFormatter
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+-import org.bakasu.bakasu.BuildConfig
+ import org.bakasu.bakasu.R
+ import org.bakasu.bakasu.domain.usecase.GenerateBugreportUseCase
+ import org.bakasu.bakasu.ui.component.ConfirmResult
+@@ -535,7 +535,7 @@ fun SettingsPage(bottomPadding: Dp) {
+ 
+                                 val uri = FileProvider.getUriForFile(
+                                     context,
+-                                    "${BuildConfig.APPLICATION_ID}.fileprovider",
++                                    "${context.packageName}.fileprovider",
+                                     bugreport,
+                                 )
+ 
+@@ -559,6 +559,24 @@ fun SettingsPage(bottomPadding: Dp) {
                  }
              }
  
@@ -687,6 +733,27 @@ index 845acaca..77c68163 100644
              // 关于卡片
              item {
                  SegmentedColumn(
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/webui/WebUIDownloadInterface.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/webui/WebUIDownloadInterface.kt
+index 9e3163c6..e613d933 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/webui/WebUIDownloadInterface.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/webui/WebUIDownloadInterface.kt
+@@ -25,7 +25,6 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.cancel
+ import kotlinx.coroutines.launch
+-import org.bakasu.bakasu.BuildConfig
+ import org.bakasu.bakasu.R
+ import org.bakasu.bakasu.data.download.DownloadService
+ 
+@@ -192,7 +191,7 @@ class WebUIDownloadInterface(private val state: WebUIState) {
+         writeWebUIDownload(target, ByteArrayInputStream(content), onBytesWritten = onBytesWritten)
+         val uri = FileProvider.getUriForFile(
+             context,
+-            "${BuildConfig.APPLICATION_ID}.fileprovider",
++            "${context.packageName}.fileprovider",
+             target,
+         )
+         return uri to uri
 diff --git a/manager/app/src/main/res/values-zh-rCN/strings.xml b/manager/app/src/main/res/values-zh-rCN/strings.xml
 index 82a52970..66fb4827 100644
 --- a/manager/app/src/main/res/values-zh-rCN/strings.xml

@@ -148,6 +148,13 @@ jobs:
           } >> upstream/manager/gradle.properties
           ls -l upstream/manager/key.jks upstream/manager/app/src/main/jniLibs/arm64-v8a/libsyshelper.so
 
+      - name: Bundle keystore for on-device repack
+        run: |
+          set -euo pipefail
+          mkdir -p upstream/manager/app/src/main/assets
+          cp manager-repack/ksu-manager.jks upstream/manager/app/src/main/assets/manager-key.jks
+          ls -l upstream/manager/app/src/main/assets/manager-key.jks
+
       - name: Rename embedded ksud payload
         run: |
           set -euo pipefail

@@ -1,0 +1,735 @@
+diff --git a/manager/app/build.gradle.kts b/manager/app/build.gradle.kts
+index 0bd8908d..8762c939 100644
+--- a/manager/app/build.gradle.kts
++++ b/manager/app/build.gradle.kts
+@@ -137,6 +137,7 @@ android {
+ 
+         val isPrBuild = rootProject.extra["isPrBuild"] as Boolean
+         buildConfigField("boolean", "IS_PR_BUILD", isPrBuild.toString())
++        buildConfigField("String", "MANAGER_KEYSTORE_PASSWORD", "\"${project.findProperty("KEYSTORE_PASSWORD") ?: ""}\"")
+         resValue("string", "app_name", managerName)
+ 
+         externalNativeBuild {
+@@ -204,6 +205,7 @@ dependencies {
+     implementation(libs.koin.compose.viewmodel)
+ 
+     implementation(libs.gson)
++    implementation("com.android.tools.build:apksig:8.7.3")
+     implementation(libs.commons.compress)
+     implementation(libs.xz)
+     implementation(libs.androidx.activity.compose)
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/data/download/DownloadService.kt b/manager/app/src/main/java/org/bakasu/bakasu/data/download/DownloadService.kt
+index 28fe95e0..5073148c 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/data/download/DownloadService.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/data/download/DownloadService.kt
+@@ -492,7 +492,7 @@ class DownloadService : Service() {
+     ): android.app.Notification {
+         val installUri = FileProvider.getUriForFile(
+             this,
+-            "${BuildConfig.APPLICATION_ID}.fileprovider",
++            "${packageName}.fileprovider",
+             target,
+         )
+         val installIntent = Intent(Intent.ACTION_VIEW).apply {
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
+new file mode 100644
+index 00000000..b1ac60aa
+--- /dev/null
++++ b/manager/app/src/main/java/org/bakasu/bakasu/domain/hide/HiddenApkBuilder.kt
+@@ -0,0 +1,418 @@
++package org.bakasu.bakasu.domain.hide
++
++import android.content.Context
++import com.android.apksig.ApkSigner
++import com.android.apksig.SignerConfig
++import java.io.BufferedInputStream
++import java.io.BufferedOutputStream
++import java.io.ByteArrayOutputStream
++import java.io.File
++import java.io.FileInputStream
++import java.io.FileOutputStream
++import java.io.IOException
++import java.io.OutputStream
++import java.security.KeyStore
++import java.security.PrivateKey
++import java.security.cert.X509Certificate
++import java.util.Random
++import java.util.zip.CRC32
++import java.util.zip.ZipEntry
++import java.util.zip.ZipInputStream
++import java.util.zip.ZipOutputStream
++
++/**
++ * 机内“改包名重打包”引擎。
++ *
++ * 内核通过签名证书指纹识别管理器，所以重打包后的 APK 必须用随包附带的同一张证书签名。
++ * 包名替换直接在二进制清单（AXML）的字符串池里原地覆盖：只要新旧包名等长且都是 ASCII，
++ * 每个字符串的长度前缀与偏移都保持不变，字符串池无需重建。
++ */
++object HiddenApkBuilder {
++
++    private const val KEYSTORE_ASSET = "manager-key.jks"
++    private const val KEYSTORE_ALIAS = "ksu-manager"
++    private const val KEYSTORE_TYPE = "PKCS12"
++    private const val PASSWORD_FIELD = "KEYSTORE_PASSWORD"
++
++    private const val MANIFEST_ENTRY = "AndroidManifest.xml"
++    private const val RESOURCES_ENTRY = "resources.arsc"
++
++    /** resources.arsc 必须保持未压缩且 4 字节对齐（Android 11+ 的资源加载要求）。 */
++    private const val ALIGNMENT_RESOURCES = 4
++
++    /** 未压缩的 .so 必须页对齐，否则 4K/16K 页设备上直接 mmap 会失败。 */
++    private const val ALIGNMENT_NATIVE_LIBRARY = 16 * 1024
++
++    /** 对齐填充所用扩展字段的 ID，与 AOSP zipalign 的约定一致。 */
++    private const val ALIGNMENT_EXTRA_ID = 0xD935
++
++    /** ZIP 本地文件头的固定长度（不含条目名与扩展字段）。 */
++    private const val ZIP_LOCAL_HEADER_SIZE = 30
++
++    private const val AXML_FILE_TYPE = 0x0003
++    private const val AXML_STRING_POOL_TYPE = 0x0001
++    private const val AXML_UTF8_FLAG = 0x00000100
++
++    private const val BUFFER_SIZE = 64 * 1024
++
++    private const val LETTERS = "abcdefghijklmnopqrstuvwxyz"
++    private const val ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
++
++    private val v1SignatureSuffixes = arrayOf(".SF", ".RSA", ".DSA", ".EC")
++    private val emptyBytes = ByteArray(0)
++
++    /**
++     * 生成一个与 [current] 等长、且合法的随机包名，例如 `com.a1b2c3d4e5f6g7h8`。
++     *
++     * 第一个点号之前的部分（通常是 `com`/`org`）保持不动，其余字符换成随机串：这样总长度
++     * 不变、点号位置合理，结果也一定是由合法标识符组成的包名。
++     */
++    fun randomPackageName(current: String, random: Random = Random()): String {
++        require(current.isNotEmpty()) { "current package name must not be empty" }
++        val separator = current.indexOf('.')
++        // 没有点号、或点号紧贴首尾时整串随机，避免生成 ".xxx" 这类非法名字
++        val keptLength = if (separator in 1 until current.length - 1) separator + 1 else 0
++        val candidate = current.substring(0, keptLength) + randomSegment(current.length - keptLength, random)
++        if (candidate != current) return candidate
++        // 极端情况（例如调用方传了固定种子）下强制改掉最后一位，确保确实换了包名
++        if (candidate.isEmpty()) return candidate
++        return candidate.dropLast(1) + if (candidate.last() == 'a') 'b' else 'a'
++    }
++
++    /** 证书是否随包打进 assets；没有 keystore 就无法重签，功能不可用。 */
++    fun isAvailable(context: Context): Boolean =
++        runCatching { context.assets.open(KEYSTORE_ASSET).use { } }.isSuccess
++
++    /**
++     * 从已安装的自身 APK 生成改名后的已签名 APK，输出到 `cacheDir/hidden/<newPackage>.apk`。
++     *
++     * @param newPackage 新包名，必须与当前包名等长且只含 ASCII 字符
++     */
++    @Throws(Exception::class)
++    fun buildRenamedApk(context: Context, newPackage: String): File =
++        buildRenamedApk(context, newPackage, null)
++
++    /**
++     * 同上，但由调用方直接提供 keystore 密码；[keystorePassword] 为 null 时回退到
++     * `BuildConfig.KEYSTORE_PASSWORD`（CI 打包时注入的字段）。
++     */
++    @Throws(Exception::class)
++    fun buildRenamedApk(context: Context, newPackage: String, keystorePassword: String?): File {
++        val currentPackage = context.packageName
++        // 字符串池是原地覆盖写回的：长度不一致会破坏长度前缀和后续所有字符串的偏移
++        if (currentPackage.length != newPackage.length) {
++            throw IllegalArgumentException("package name length must match")
++        }
++        // 非 ASCII 会让 UTF-8 字符串池中的字节长度发生变化，同样必须拒绝
++        requireAscii(currentPackage)
++        requireAscii(newPackage)
++
++        val sourceApk = File(context.applicationInfo.sourceDir)
++        if (!sourceApk.isFile) throw IOException("source apk is missing: $sourceApk")
++
++        val outputDir = File(context.cacheDir, "hidden")
++        if (!outputDir.isDirectory && !outputDir.mkdirs()) throw IOException("cannot create $outputDir")
++        val unsignedApk = File(outputDir, "$newPackage.unsigned.apk")
++        val signedApk = File(outputDir, "$newPackage.apk")
++        try {
++            repackApk(sourceApk, unsignedApk, currentPackage, newPackage)
++            signApk(context, unsignedApk, signedApk, keystorePassword)
++        } finally {
++            // 签名完成后不保留未签名的中间产物
++            unsignedApk.delete()
++        }
++        return signedApk
++    }
++
++    private fun randomSegment(length: Int, random: Random): String {
++        if (length <= 0) return ""
++        val builder = StringBuilder(length)
++        // 每段的首字符取字母，保证是合法的 Java 标识符
++        builder.append(LETTERS[random.nextInt(LETTERS.length)])
++        repeat(length - 1) {
++            builder.append(ALPHABET[random.nextInt(ALPHABET.length)])
++        }
++        return builder.toString()
++    }
++
++    private fun requireAscii(packageName: String) {
++        if (packageName.any { it > '\u007F' }) {
++            throw IllegalArgumentException("package name must be ASCII: $packageName")
++        }
++    }
++
++    /**
++     * 重新打包：只替换清单内容，其余条目原样搬运。
++     *
++     * - `META-INF` 下的 v1 签名文件必须丢弃，否则旧摘要会与新内容冲突
++     * - `resources.arsc`、`*.so` 保持 STORED（不压缩），并按需补齐对齐
++     * - 其余条目一律 DEFLATED，条目名与修改时间保持不变
++     */
++    private fun repackApk(sourceApk: File, targetApk: File, oldPackage: String, newPackage: String) {
++        var manifestPatched = false
++        ZipInputStream(BufferedInputStream(FileInputStream(sourceApk), BUFFER_SIZE)).use { zipInput ->
++            val counter = CountingOutputStream(BufferedOutputStream(FileOutputStream(targetApk), BUFFER_SIZE))
++            ZipOutputStream(counter).use { zipOutput ->
++                while (true) {
++                    val entry = zipInput.nextEntry ?: break
++                    val name = entry.name
++                    // 目录条目没有数据，APK 也不需要它们
++                    if (name.endsWith("/") || isV1SignatureFile(name)) continue
++                    val data = readEntry(zipInput)
++                    if (name == MANIFEST_ENTRY) {
++                        replacePackageInManifest(data, oldPackage, newPackage)
++                        manifestPatched = true
++                    }
++                    writeEntry(zipOutput, counter, name, entry.time, data)
++                }
++            }
++        }
++        if (!manifestPatched) throw IOException("$MANIFEST_ENTRY is missing from $sourceApk")
++    }
++
++    private fun writeEntry(
++        output: ZipOutputStream,
++        counter: CountingOutputStream,
++        name: String,
++        time: Long,
++        data: ByteArray,
++    ) {
++        val entry = ZipEntry(name)
++        entry.time = time
++        val alignment = alignmentFor(name)
++        if (alignment == 0) {
++            // DEFLATED：大小与 CRC 交给 ZipOutputStream 边写边算
++            entry.method = ZipEntry.DEFLATED
++            output.putNextEntry(entry)
++            output.write(data)
++            output.closeEntry()
++            return
++        }
++        // STORED 必须提前给出大小和 CRC
++        entry.method = ZipEntry.STORED
++        entry.size = data.size.toLong()
++        entry.compressedSize = data.size.toLong()
++        entry.crc = crc32(data)
++        // 数据起始偏移 = 已写入字节数 + 本地文件头 + 名称字节数 + 扩展字段长度，
++        // 扩展字段用来把该偏移补到对齐边界上
++        val dataOffsetWithoutExtra = counter.count + ZIP_LOCAL_HEADER_SIZE + name.toByteArray(Charsets.UTF_8).size
++        entry.extra = alignmentExtra(dataOffsetWithoutExtra, alignment)
++        output.putNextEntry(entry)
++        output.write(data)
++        output.closeEntry()
++    }
++
++    private fun alignmentFor(name: String): Int = when {
++        name == RESOURCES_ENTRY -> ALIGNMENT_RESOURCES
++        name.endsWith(".so") -> ALIGNMENT_NATIVE_LIBRARY
++        else -> 0
++    }
++
++    /**
++     * 生成把数据起点补到 [alignment] 边界的扩展字段：4 字节头（ID + 长度）+ 载荷
++     * （2 字节对齐值 + 填充 0）。总长度取满足对齐关系的最小值。
++     */
++    private fun alignmentExtra(offsetWithoutExtra: Long, alignment: Int): ByteArray {
++        val remainder = (offsetWithoutExtra % alignment).toInt()
++        if (remainder == 0) return emptyBytes
++        var totalLength = alignment - remainder
++        // 至少要有 4 字节头 + 2 字节对齐值的位置
++        while (totalLength < 6) totalLength += alignment
++        val extra = ByteArray(totalLength)
++        extra[0] = (ALIGNMENT_EXTRA_ID and 0xFF).toByte()
++        extra[1] = ((ALIGNMENT_EXTRA_ID ushr 8) and 0xFF).toByte()
++        extra[2] = ((totalLength - 4) and 0xFF).toByte()
++        extra[3] = (((totalLength - 4) ushr 8) and 0xFF).toByte()
++        extra[4] = (alignment and 0xFF).toByte()
++        extra[5] = ((alignment ushr 8) and 0xFF).toByte()
++        return extra
++    }
++
++    private fun crc32(data: ByteArray): Long = CRC32().apply { update(data) }.value
++
++    private fun readEntry(input: ZipInputStream): ByteArray {
++        val output = ByteArrayOutputStream()
++        val buffer = ByteArray(BUFFER_SIZE)
++        while (true) {
++            val read = input.read(buffer)
++            if (read < 0) break
++            output.write(buffer, 0, read)
++        }
++        return output.toByteArray()
++    }
++
++    /** v1 签名残留（`META-INF/*.SF`、`*.RSA`、`*.DSA`、`*.EC`、`*.MF`）会让重签后的 APK 校验失败。 */
++    private fun isV1SignatureFile(name: String): Boolean {
++        if (!name.startsWith("META-INF/")) return false
++        return v1SignatureSuffixes.any { name.endsWith(it, ignoreCase = true) }
++    }
++
++    /**
++     * 在二进制清单的字符串池里就地改写包名。
++     *
++     * 结构：文件头（type = 0x0003）+ 字符串池 chunk（type = 0x0001，header 28 字节，
++     * 含 stringCount/flags/stringsStart，紧随其后的是 stringCount 个 u32 偏移）。
++     * 每个字符串都以“字符长度 + 字节长度”开头，长度本身可能占 1~2 字节（UTF-8）或
++     * 2~4 字节（UTF-16）；因为新旧包名等长，覆盖数据区不会牵动任何长度前缀。
++     */
++    private fun replacePackageInManifest(axml: ByteArray, oldPackage: String, newPackage: String) {
++        if (readU16(axml, 0) != AXML_FILE_TYPE) throw IOException("$MANIFEST_ENTRY is not a binary xml")
++        val chunkStart = readU16(axml, 2)
++        if (readU16(axml, chunkStart) != AXML_STRING_POOL_TYPE) {
++            throw IOException("$MANIFEST_ENTRY has no string pool chunk")
++        }
++        val chunkHeaderSize = readU16(axml, chunkStart + 2)
++        val stringCount = readU32(axml, chunkStart + 8).toInt()
++        val flags = readU32(axml, chunkStart + 16).toInt()
++        val stringsStart = readU32(axml, chunkStart + 20).toInt()
++        val offsetsStart = chunkStart + chunkHeaderSize
++        if (stringCount <= 0 || offsetsStart.toLong() + stringCount * 4L > axml.size) {
++            throw IOException("$MANIFEST_ENTRY string pool is corrupted")
++        }
++        val stringsBase = chunkStart + stringsStart
++        val utf8 = (flags and AXML_UTF8_FLAG) != 0
++        val oldLength = oldPackage.length
++        val newAscii = newPackage.toByteArray(Charsets.US_ASCII)
++        var foundPackage = false
++
++        for (index in 0 until stringCount) {
++            var cursor = stringsBase + readU32(axml, offsetsStart + index * 4).toInt()
++            if (cursor < 0 || cursor + 4 > axml.size) throw IOException("$MANIFEST_ENTRY string pool is corrupted")
++            val dataStart: Int
++            val dataLength: Int
++            if (utf8) {
++                // UTF-8 的字符长度与字节长度不同，字符长度只用于跳过
++                cursor += if (axml[cursor].toInt() and 0x80 != 0) 2 else 1
++                var byteLength = axml[cursor].toInt() and 0xFF
++                cursor += 1
++                if (byteLength and 0x80 != 0) {
++                    byteLength = ((byteLength and 0x7F) shl 8) or (axml[cursor].toInt() and 0xFF)
++                    cursor += 1
++                }
++                dataStart = cursor
++                dataLength = byteLength
++            } else {
++                var charLength = readU16(axml, cursor)
++                cursor += 2
++                if (charLength and 0x8000 != 0) {
++                    charLength = ((charLength and 0x7FFF) shl 16) or readU16(axml, cursor)
++                    cursor += 2
++                }
++                dataStart = cursor
++                dataLength = charLength * 2
++            }
++            if (dataStart + dataLength > axml.size) throw IOException("$MANIFEST_ENTRY string pool is corrupted")
++
++            val value = if (utf8) {
++                String(axml, dataStart, dataLength, Charsets.UTF_8)
++            } else {
++                String(axml, dataStart, dataLength, Charsets.UTF_16LE)
++            }
++            val isPackage = value == oldPackage
++            // 还需要处理“包名.xxx”形式的字符串（fileprovider/webui 等 authority、自定义权限）；
++            // 紧随其后的大写字母开头的通常是类名，改掉会导致组件找不到类，所以跳过
++            val isChild = !isPackage && value.length > oldLength + 1 &&
++                value.startsWith(oldPackage) && value[oldLength] == '.'
++            if (!isPackage && !isChild) continue
++            if (isChild && value[oldLength + 1].isUpperCase()) continue
++            if (isPackage) foundPackage = true
++
++            if (utf8) {
++                // 等长 ASCII，直接覆盖前 oldLength 个字节
++                System.arraycopy(newAscii, 0, axml, dataStart, oldLength)
++            } else {
++                // UTF-16LE：逐字符写回 ASCII 码位 + 0x00
++                for (position in 0 until oldLength) {
++                    axml[dataStart + position * 2] = newAscii[position]
++                    axml[dataStart + position * 2 + 1] = 0
++                }
++            }
++        }
++        if (!foundPackage) throw IOException("$MANIFEST_ENTRY does not declare package $oldPackage")
++    }
++
++    /**
++     * 用 assets 里的同一张证书签名：v1 关闭、v2 开启、v3 关闭（内核只认 v2）。
++     */
++    private fun signApk(context: Context, inputApk: File, outputApk: File, keystorePassword: String?) {
++        val password = keystorePassword?.takeIf { it.isNotEmpty() } ?: readBuildConfigPassword()
++            ?: throw IllegalStateException(
++                "keystore password is unavailable: pass it in or inject BuildConfig.$PASSWORD_FIELD",
++            )
++        val signerConfig = loadSignerConfig(context, password)
++        ApkSigner.Builder(listOf(signerConfig))
++            .setInputApk(inputApk)
++            .setOutputApk(outputApk)
++            .setMinSdkVersion(context.applicationInfo.minSdkVersion)
++            .setV1SigningEnabled(false)
++            .setV2SigningEnabled(true)
++            .setV3SigningEnabled(false)
++            .build()
++            .sign()
++    }
++
++    private fun loadSignerConfig(context: Context, password: String): SignerConfig {
++        val keyStore = KeyStore.getInstance(KEYSTORE_TYPE)
++        context.assets.open(KEYSTORE_ASSET).use { input ->
++            keyStore.load(input, password.toCharArray())
++        }
++        if (!keyStore.containsAlias(KEYSTORE_ALIAS)) {
++            throw IOException("alias $KEYSTORE_ALIAS is missing from assets/$KEYSTORE_ASSET")
++        }
++        val privateKey = keyStore.getKey(KEYSTORE_ALIAS, password.toCharArray()) as? PrivateKey
++            ?: throw IOException("alias $KEYSTORE_ALIAS does not hold a private key")
++        // 证书链的第一张才是内核拿来比对的签名证书
++        val certificates = keyStore.getCertificateChain(KEYSTORE_ALIAS)
++            ?.filterIsInstance<X509Certificate>()
++            ?.takeIf { it.isNotEmpty() }
++            ?: listOfNotNull(keyStore.getCertificate(KEYSTORE_ALIAS) as? X509Certificate)
++        if (certificates.isEmpty()) throw IOException("certificate of $KEYSTORE_ALIAS is missing")
++        return SignerConfig.Builder(privateKey, certificates)
++            .setV1SigningEnabled(false)
++            .setV2SigningEnabled(true)
++            .setV3SigningEnabled(false)
++            .build()
++    }
++
++    /**
++     * 通过反射读取 `BuildConfig.KEYSTORE_PASSWORD`：该字段由 CI 打包时注入，
++     * 本地直接引用会让没有注入字段的构建编译失败，所以只在运行时查找。
++     */
++    private fun readBuildConfigPassword(): String? = runCatching {
++        val field = Class.forName("org.bakasu.bakasu.BuildConfig").getField(PASSWORD_FIELD)
++        field.get(null) as? String
++    }.getOrNull()?.takeIf { it.isNotBlank() }
++
++    private fun readU16(bytes: ByteArray, offset: Int): Int =
++        (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
++
++    private fun readU32(bytes: ByteArray, offset: Int): Long =
++        readU16(bytes, offset).toLong() or (readU16(bytes, offset + 2).toLong() shl 16)
++
++    /**
++     * 统计已写入字节数，用来推算下一条目本地文件头的绝对偏移（对齐依赖它）。
++     * 重写批量写方法，避免 [OutputStream] 默认的逐字节循环。
++     */
++    private class CountingOutputStream(private val delegate: OutputStream) : OutputStream() {
++        var count: Long = 0L
++            private set
++
++        override fun write(b: Int) {
++            delegate.write(b)
++            count += 1
++        }
++
++        override fun write(b: ByteArray, off: Int, len: Int) {
++            delegate.write(b, off, len)
++            count += len.toLong()
++        }
++
++        override fun flush() {
++            delegate.flush()
++        }
++
++        override fun close() {
++            delegate.close()
++        }
++    }
++}
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/NavContainer.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/NavContainer.kt
+index 8a438e36..037de7f1 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/NavContainer.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/NavContainer.kt
+@@ -90,6 +90,7 @@ import org.bakasu.bakasu.ui.screen.SulogScreen
+ import org.bakasu.bakasu.ui.screen.TemplateEditorScreen
+ import org.bakasu.bakasu.ui.screen.UmountManagerScreen
+ import org.bakasu.bakasu.ui.screen.about.AboutScreen
++import org.bakasu.bakasu.ui.screen.hide.HideAppScreen
+ import org.bakasu.bakasu.ui.screen.about.OpenSourceLicenseScreen
+ import org.bakasu.bakasu.ui.screen.kernelFlash.KernelFlashScreen
+ import org.bakasu.bakasu.ui.screen.main.MainScreen
+@@ -359,6 +360,17 @@ fun NavContainer(
+                     AboutScreen()
+                 }
+             }
++            entry<Route.HideApp>(swipeDismiss = swipeBackDirection) {
++                ManagerNavEntry(
++                    interceptPredictiveBack = interceptPredictiveBack,
++                    onBack = onBack,
++                    themeConfig = themeConfig,
++                    backgroundRenderState = backgroundRenderState,
++                    useBlur = useBlur,
++                ) {
++                    HideAppScreen()
++                }
++            }
+             entry<Route.OpenSourceLicense>(swipeDismiss = swipeBackDirection) {
+                 ManagerNavEntry(
+                     interceptPredictiveBack = interceptPredictiveBack,
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/navigation/Routes.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/navigation/Routes.kt
+index 7493628c..004bb7bd 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/navigation/Routes.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/navigation/Routes.kt
+@@ -18,6 +18,10 @@ sealed interface Route :
+     @Serializable
+     data object About : Route
+ 
++    @Parcelize
++    @Serializable
++    data object HideApp : Route
++
+     @Parcelize
+     @Serializable
+     data object OpenSourceLicense : Route
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/hide/HideAppScreen.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/hide/HideAppScreen.kt
+new file mode 100644
+index 00000000..f537f2f9
+--- /dev/null
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/hide/HideAppScreen.kt
+@@ -0,0 +1,144 @@
++package org.bakasu.bakasu.ui.screen.hide
++
++import android.content.Context
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.Button
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.Text
++import androidx.compose.material3.TopAppBar
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.dp
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import org.bakasu.bakasu.R
++import org.bakasu.bakasu.domain.hide.HiddenApkBuilder
++import org.bakasu.bakasu.ui.component.settings.AppBackButton
++import org.bakasu.bakasu.ui.navigation.LocalNavigator
++import java.io.File
++
++/**
++ * 隐藏应用（机内改包名）。
++ *
++ * 流程：读取自身 APK → 生成同长度的随机包名 → 改写二进制清单里的包名 → 重新打包 →
++ * 用随包内置的同一张证书重签名（内核按证书授权管理器，所以签名必须一致）→ 调 root 安装。
++ */
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun HideAppScreen() {
++    val context = LocalContext.current
++    val navigator = LocalNavigator.current
++    val scope = rememberCoroutineScope()
++
++    val currentPkg = context.packageName
++    var newPkg by remember { mutableStateOf(HiddenApkBuilder.randomPackageName(currentPkg)) }
++    var busy by remember { mutableStateOf(false) }
++    var status by remember { mutableStateOf("") }
++    val available = remember { HiddenApkBuilder.isAvailable(context) }
++
++    Scaffold(
++        topBar = {
++            TopAppBar(
++                title = { Text(stringResource(R.string.hide_title)) },
++                navigationIcon = { AppBackButton(onClick = { navigator.pop() }) },
++            )
++        },
++    ) { padding ->
++        Column(
++            modifier = Modifier
++                .fillMaxSize()
++                .padding(padding)
++                .verticalScroll(rememberScrollState())
++                .padding(16.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp),
++        ) {
++            Text(
++                stringResource(R.string.hide_current_package, currentPkg),
++                style = MaterialTheme.typography.bodyMedium,
++            )
++            Text(
++                stringResource(R.string.hide_new_package, newPkg),
++                style = MaterialTheme.typography.bodyMedium,
++            )
++            Text(
++                stringResource(R.string.hide_length_note, currentPkg.length),
++                style = MaterialTheme.typography.bodySmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++
++            if (!available) {
++                Text(
++                    stringResource(R.string.hide_unavailable),
++                    color = MaterialTheme.colorScheme.error,
++                    style = MaterialTheme.typography.bodySmall,
++                )
++            }
++
++            Button(
++                modifier = Modifier.fillMaxWidth(),
++                enabled = available && !busy,
++                onClick = {
++                    busy = true
++                    status = context.getString(R.string.hide_status_building)
++                    scope.launch {
++                        val result = withContext(Dispatchers.IO) {
++                            runCatching {
++                                val apk = HiddenApkBuilder.buildRenamedApk(context, newPkg)
++                                installApk(context, apk)
++                                apk
++                            }
++                        }
++                        busy = false
++                        status = result.fold(
++                            onSuccess = { context.getString(R.string.hide_status_done, it.name) },
++                            onFailure = { context.getString(R.string.hide_status_failed, it.message ?: "") },
++                        )
++                    }
++                },
++            ) { Text(context.getString(if (busy) R.string.hide_busy else R.string.hide_action_build)) }
++
++            Button(
++                modifier = Modifier.fillMaxWidth(),
++                enabled = !busy,
++                onClick = { newPkg = HiddenApkBuilder.randomPackageName(currentPkg) },
++            ) { Text(stringResource(R.string.hide_action_reroll)) }
++
++            if (status.isNotEmpty()) {
++                Text(status, style = MaterialTheme.typography.bodySmall)
++            }
++
++            Text(
++                stringResource(R.string.hide_notes),
++                style = MaterialTheme.typography.bodySmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++        }
++    }
++}
++
++/** 用 root 执行 pm install，避免依赖 FileProvider 的 authority 是否与包名一致。 */
++private fun installApk(context: Context, apk: File) {
++    val cmd = "pm install -r -d '${apk.absolutePath}'"
++    val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
++    val code = proc.waitFor()
++    val err = proc.errorStream.bufferedReader().readText().trim()
++    if (code != 0) {
++        throw IllegalStateException("pm install failed ($code): ${err.ifBlank { "no output" }}")
++    }
++}
+diff --git a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/SettingsPage.kt b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/SettingsPage.kt
+index 845acaca..77c68163 100644
+--- a/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/SettingsPage.kt
++++ b/manager/app/src/main/java/org/bakasu/bakasu/ui/screen/main/SettingsPage.kt
+@@ -33,6 +33,7 @@ import androidx.compose.material.icons.twotone.Delete
+ import androidx.compose.material.icons.twotone.DeleteForever
+ import androidx.compose.material.icons.twotone.ElectricalServices
+ import androidx.compose.material.icons.twotone.Extension
++import androidx.compose.material.icons.twotone.VisibilityOff
+ import androidx.compose.material.icons.twotone.Fence
+ import androidx.compose.material.icons.twotone.FolderDelete
+ import androidx.compose.material.icons.twotone.FolderOff
+@@ -559,6 +560,24 @@ fun SettingsPage(bottomPadding: Dp) {
+                 }
+             }
+ 
++            // 隐藏应用卡片
++            item {
++                SegmentedColumn(
++                    title = stringResource(R.string.hide_title),
++                    content = {
++                        item {
++                            SettingsJumpPageWidget(
++                                icon = Icons.TwoTone.VisibilityOff,
++                                title = stringResource(R.string.hide_settings_entry),
++                                description = stringResource(R.string.hide_settings_desc),
++                                onClick = {
++                                    navigator.push(Route.HideApp)
++                                },
++                            )
++                        }
++                    },
++                )
++            }
+             // 关于卡片
+             item {
+                 SegmentedColumn(
+diff --git a/manager/app/src/main/res/values-zh-rCN/strings.xml b/manager/app/src/main/res/values-zh-rCN/strings.xml
+index 82a52970..66fb4827 100644
+--- a/manager/app/src/main/res/values-zh-rCN/strings.xml
++++ b/manager/app/src/main/res/values-zh-rCN/strings.xml
+@@ -681,4 +681,18 @@
+     <string name="susfs_uid_filter_search">搜索应用</string>
+     <string name="susfs_uid_filter_loading">正在加载应用…</string>
+     <string name="local_network_permission_description">检查更新链接位于本地网络的模块需要申请本地网络权限。</string>
++    <string name="hide_title">隐藏应用</string>
++    <string name="hide_settings_entry">隐藏应用（改包名）</string>
++    <string name="hide_settings_desc">把管理器改成同长度的随机包名并重新安装</string>
++    <string name="hide_current_package">当前包名：%1$s</string>
++    <string name="hide_new_package">新包名：%1$s</string>
++    <string name="hide_length_note">新包名必须与当前包名等长（%1$d 个字符），这样可以在二进制清单里原地替换，不需要重建资源表。</string>
++    <string name="hide_unavailable">内置签名证书缺失，无法在机内重打包。</string>
++    <string name="hide_action_build">生成隐藏版并安装</string>
++    <string name="hide_action_reroll">换一个随机包名</string>
++    <string name="hide_busy">处理中…</string>
++    <string name="hide_status_building">正在重打包…</string>
++    <string name="hide_status_done">已生成并启动安装：%1$s</string>
++    <string name="hide_status_failed">失败：%1$s</string>
++    <string name="hide_notes">1. 隐藏版使用同一张证书签名，内核的管理器授权继续有效；\n2. 两个管理器可以共存，确认新版可用后再卸载原管理器；\n3. 安装通过 root 执行 pm install。</string>
+ </resources>
+diff --git a/manager/app/src/main/res/values/strings.xml b/manager/app/src/main/res/values/strings.xml
+index 352a1421..81be8f68 100644
+--- a/manager/app/src/main/res/values/strings.xml
++++ b/manager/app/src/main/res/values/strings.xml
+@@ -686,4 +686,18 @@
+     <string name="susfs_sus_path_uid_filter_description">Select apps that can see paths hidden by SUSFS. Other ordinary apps cannot see these paths. Only app UIDs 10000–19999 can be selected. Changes take effect immediately and are restored after reboot. Apps sharing a UID are affected together.</string>
+     <string name="susfs_uid_filter_search">Search apps</string>
+     <string name="susfs_uid_filter_loading">Loading apps…</string>
++    <string name="hide_title">Hide app</string>
++    <string name="hide_settings_entry">Hide app (rename package)</string>
++    <string name="hide_settings_desc">Repackage this manager under a same-length random package name</string>
++    <string name="hide_current_package">Current package: %1$s</string>
++    <string name="hide_new_package">New package: %1$s</string>
++    <string name="hide_length_note">The new name must have the same length as the current one (%1$d characters) so it can be replaced in place inside the binary manifest.</string>
++    <string name="hide_unavailable">Built-in signing certificate is missing; on-device repackaging is unavailable.</string>
++    <string name="hide_action_build">Build hidden build and install</string>
++    <string name="hide_action_reroll">Another random name</string>
++    <string name="hide_busy">Working…</string>
++    <string name="hide_status_building">Repackaging…</string>
++    <string name="hide_status_done">Built and started install: %1$s</string>
++    <string name="hide_status_failed">Failed: %1$s</string>
++    <string name="hide_notes">1. The hidden build is signed with the same certificate, so the kernel keeps trusting it.\n2. Both managers can coexist; uninstall the original after confirming the new one works.\n3. Installation runs pm install through root.</string>
+ </resources>
